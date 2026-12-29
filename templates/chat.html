@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#ddd, #3a3a3a); --muted: light-dark(#666, #aaa); --bad: light-dark(#b00020, #ff8a8a); --mine: light-dark(#e8eefc, #26324a); }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 800px; height: 100dvh; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  h1 { font-size: 1.1rem; margin: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
+  #status { margin: .5rem 0; overflow-wrap: anywhere; color: var(--muted); }
+  #status.error { color: var(--bad); }
+  #log { flex: 1; overflow-y: auto; border-block: 1px solid var(--line); padding: 1rem 0; }
+  .message { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 1rem; }
+  .user { background: var(--mine); border-radius: 8px; padding: .5rem .8rem; margin-left: 15%; }
+  .thinking { color: var(--muted); font-size: .9em; margin-bottom: .5rem; }
+  form { display: flex; gap: .5rem; padding-top: 1rem; align-items: end; }
+  textarea { flex: 1; min-width: 0; resize: vertical; }
+  textarea, button { font: inherit; padding: .4rem .7rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="name">Chat</h1>
+  <a href="/">All models</a>
+  <button id="clear">New chat</button>
+  <button id="stopModel">Stop model</button>
+</header>
+<p id="status" role="status"></p>
+<div id="log"></div>
+<form id="form">
+  <textarea id="text" rows="2" aria-label="Message" placeholder="Type a message. Enter sends, Shift+Enter adds a line."></textarea>
+  <button id="send">Send</button>
+</form>
+
+<script>
+const $ = id => document.getElementById(id);
+let messages = [], reply = null, state = {};
+
+function say(text, bad = false) {
+  $("status").textContent = text;
+  $("status").className = bad ? "error" : "";
+}
+function updateButtons() {
+  $("send").textContent = reply ? "Stop" : "Send";
+  $("send").disabled = !reply && state.status !== "running";
+  $("stopModel").disabled = !["starting", "running"].includes(state.status);
+}
+async function call(url, options) {
+  const res = await fetch(url, options);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Request failed (${res.status})`);
+  return res;
+}
+async function poll() {
+  const before = state.status;
+  try {
+    state = await (await call("/api/run")).json();
+    $("name").textContent = state.name || "Chat";
+    if (state.status === "starting") say("Loading the model…");
+    else if (state.status === "error") say("The model could not run. " + state.error, true);
+    else if (state.status === "stopped") say("No model is running. Go to All models and press Run.");
+    else if (before !== "running") say(`Ready. API for other apps: ${state.api_url}`);
+  } catch (e) {
+    state = {};
+    say("The app is not responding: " + e.message, true);
+  }
+  updateButtons();
+}
+async function loop() {
+  await poll();
+  setTimeout(loop, state.status === "starting" ? 700 : 5000);
+}
+function bubble(kind, text) {
+  const div = document.createElement("div");
+  div.className = "message " + kind;
+  div.textContent = text;
+  $("log").append(div);
+  $("log").scrollTop = $("log").scrollHeight;
+  return div;
+}
+async function send(text) {
+  const thread = messages; // "New chat" replaces the array, so a late reply cannot leak in
+  thread.push({ role: "user", content: text });
+  bubble("user", text);
+  const box = bubble("assistant", "…");
+  let answer = "", thinking = "", failure = "";
+  const controller = reply = new AbortController();
+  updateButtons();
+
+  const show = () => {
+    const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    box.textContent = "";
+    if (thinking) {
+      const div = document.createElement("div");
+      div.className = "thinking";
+      div.textContent = thinking;
+      box.append(div);
+    }
+    box.append(answer);
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  try {
+    const res = await call("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: thread }),
+      signal: controller.signal,
+    });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "", finished = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        if (line.trim() === "data: [DONE]") { finished = true; continue; }
+        const data = JSON.parse(line.slice(6));
+        if (data.error) throw new Error(data.error.message || data.error);
+        const choice = data.choices?.[0];
+        answer += choice?.delta?.content || "";
+        thinking += choice?.delta?.reasoning || "";
+        if (choice?.finish_reason === "length") failure = "The reply reached the length limit. Ask it to continue.";
+      }
+      show();
+    }
+    if (!finished) failure = "The reply was cut off.";
+  } catch (e) {
+    if (e.name !== "AbortError") failure = e.message;
+  }
+  if (answer) thread.push({ role: "assistant", content: answer });
+  else thread.pop(); // keep user and assistant turns alternating
+  if (!answer && !thinking) box.textContent = "(no reply)";
+  if (reply === controller) reply = null;
+  if (failure && thread === messages) say(failure, true);
+  updateButtons();
+}
+$("form").onsubmit = e => {
+  e.preventDefault();
+  if (reply) return reply.abort();
+  const text = $("text").value.trim();
+  if (!text || state.status !== "running") return;
+  $("text").value = "";
+  say("");
+  send(text);
+};
+$("text").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!reply) $("form").requestSubmit();
+  }
+};
+$("clear").onclick = () => {
+  reply?.abort();
+  reply = null;
+  messages = [];
+  $("log").replaceChildren();
+  updateButtons();
+  $("text").focus();
+};
+$("stopModel").onclick = async () => {
+  reply?.abort();
+  try { await call("/api/run", { method: "DELETE" }); } catch (e) { say(e.message, true); }
+  poll();
+};
+updateButtons();
+loop();
+</script>
+</body>
+</html>

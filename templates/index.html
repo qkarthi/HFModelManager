@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model manager</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#ddd, #3a3a3a); --muted: light-dark(#666, #aaa); --bad: light-dark(#b00020, #ff8a8a); }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 1250px; margin: 2rem auto; padding: 0 1rem; }
+  h2 { margin-top: 2.5rem; font-size: 1.15rem; }
+  .muted { color: var(--muted); }
+  .error { color: var(--bad); overflow-wrap: anywhere; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th button { all: unset; cursor: pointer; white-space: nowrap; }
+  th button:hover { text-decoration: underline; }
+  th button:focus-visible { outline: 2px solid; }
+  form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  .field { display: grid; flex: 1 1 200px; font-size: .85rem; }
+  .field input { min-width: 0; }
+  .check { flex-basis: auto; }
+  .star { border: 0; background: none; padding: 0 .3rem; font-size: 1.2rem; cursor: pointer; }
+  .tag { font-size: .75rem; padding: 0 .4rem; margin: .15rem .25rem 0 0; cursor: pointer; }
+  input, button, select { font: inherit; padding: .4rem .7rem; }
+  dialog { width: min(760px, 90vw); max-height: 85vh; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; }
+  dialog h2 { margin-top: 0; overflow-wrap: anywhere; }
+  #files { max-height: 45vh; overflow: auto; border-block: 1px solid var(--line); }
+  #folderList { max-height: 35vh; overflow: auto; border-block: 1px solid var(--line); margin-bottom: 1rem; }
+  .folder { all: unset; display: block; box-sizing: border-box; width: 100%; padding: .3rem .4rem; cursor: pointer; overflow-wrap: anywhere; }
+  .folder:hover { text-decoration: underline; }
+  .folder:focus-visible { outline: 2px solid; outline-offset: -2px; }
+  #files label { display: flex; gap: .6rem; padding: .3rem .2rem; }
+  #files input { flex: none; }
+  #files .name { flex: 1; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+  progress { width: 120px; }
+</style>
+</head>
+<body>
+<h1>Model manager</h1>
+
+<form id="search">
+  <label class="field">Models from <select id="list"><option value="">All of Hugging Face</option></select></label>
+  <label class="field">Sort by <select id="sort">
+    <option value="downloads">Most downloaded</option>
+    <option value="trendingScore">Trending</option>
+    <option value="likes">Most liked</option>
+    <option value="createdAt">Newest</option>
+    <option value="lastModified">Recently updated</option>
+  </select></label>
+  <label class="field">Name <input id="q" placeholder="qwen"></label>
+  <label class="field">Tags (comma separated, case-sensitive) <input id="tags" placeholder="gguf, text-generation"></label>
+  <label class="field">Derived from base model <input id="base" placeholder="Qwen/Qwen3-0.6B"></label>
+  <label class="check"><input type="checkbox" id="baseOnly"> Base models only</label>
+  <label class="check"><input type="checkbox" id="favOnly"> Favourites only</label>
+  <label>Show <select id="limit"><option>20</option><option>50</option></select></label>
+  <button>Search</button>
+  <button type="button" id="clear">Clear</button>
+</form>
+<p id="message" role="status"></p>
+
+<h2>Local models <span class="muted" id="localCount"></span></h2>
+<p><span class="muted">Saved in <span id="folderPath"></span></span> <button type="button" id="changeFolder">Change folder</button></p>
+<p class="error" id="folderNotice"></p>
+<div class="scroll"><table>
+  <thead><tr><th></th><th data-sort="local.name">Model</th><th class="num" data-sort="local.size">Size (GB)</th><th data-sort="local.modified">Modified</th><th data-sort="local.status">Status</th><th></th></tr></thead>
+  <tbody id="local"></tbody>
+</table></div>
+
+<h2>Download from Hugging Face <span class="muted" id="remoteCount"></span></h2>
+<div class="scroll"><table>
+  <thead><tr><th></th><th data-sort="remote.name">Model</th><th data-sort="remote.task">Task</th><th class="num" data-sort="remote.size">Size (GB)</th><th>MLX version</th><th class="num" data-sort="remote.downloads">Downloads</th><th class="num" data-sort="remote.likes">Likes</th><th></th></tr></thead>
+  <tbody id="remote"></tbody>
+</table></div>
+
+<dialog id="picker" aria-labelledby="pickerTitle">
+  <h2 id="pickerTitle"></h2>
+  <p class="muted" id="pickerHint"></p>
+  <div id="files"></div>
+  <p id="pickerTotal" role="status"></p>
+  <div class="actions">
+    <button type="button" id="pickerGo">Download</button>
+    <button type="button" id="pickerCancel">Cancel</button>
+    <button type="button" id="pickerAll">Select all</button>
+    <button type="button" id="pickerNone">Select none</button>
+  </div>
+</dialog>
+
+<dialog id="folderDialog" aria-labelledby="folderTitle">
+  <h2 id="folderTitle">Choose where to save models</h2>
+  <form id="folderGo">
+    <label class="field">Folder <input id="folderInput" spellcheck="false" autocomplete="off"></label>
+    <button>Open</button>
+    <button type="button" id="folderUp">Up one level</button>
+  </form>
+  <p id="folderMessage" role="status"></p>
+  <div id="folderList"></div>
+  <form id="folderCreate">
+    <label class="field">New folder here <input id="folderNew" placeholder="models" autocomplete="off"></label>
+    <button>Create and use</button>
+  </form>
+  <div id="folderRecent"></div>
+  <p class="muted">Models you already have stay where they are. Switch back to their folder to see them again.</p>
+  <div class="actions">
+    <button type="button" id="folderUse">Use this folder</button>
+    <button type="button" id="folderCancel">Cancel</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+// Column sorting, by clicking a header. null keeps the order the server gave.
+const columnSort = { local: null, remote: null };
+let shownRemote = []; // results in the order they are on screen
+let run = {}, localModels = [], results = [], more = false, extras = {}, favorites = new Set(), timer, searchNo = 0, picker = null, scrollTimer, folder = {}, browsing = {};
+let refreshNo = 0, browseNo = 0; // so that a slow older reply cannot replace a newer one
+const pending = new Set();
+let filters = readFilters(), shownSort = "downloads";
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function gb(bytes) {
+  const n = bytes / 1e9;
+  return n > 0 && n < 0.01 ? "<0.01" : n.toFixed(2);
+}
+async function call(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+function say(text, bad = false) {
+  $("message").textContent = text;
+  $("message").className = bad ? "error" : "muted";
+}
+function sortRows(table, rows) {
+  const by = columnSort[table];
+  if (!by) return rows;
+  const value = m => {
+    if (by.key === "name") return (m.name || m.repo_id).toLowerCase();
+    if (by.key === "size" && table === "remote") return extras[m.repo_id]?.size;
+    return m[by.key];
+  };
+  return [...rows].sort((a, b) => {
+    const x = value(a), y = value(b);
+    if (x == null || y == null) return (x == null) - (y == null); // unknown always last
+    return (x < y ? -1 : x > y ? 1 : 0) * by.dir;
+  });
+}
+function showSortArrows() {
+  for (const th of document.querySelectorAll("th[data-sort]")) {
+    const [table, key] = th.dataset.sort.split(".");
+    const by = columnSort[table];
+    const dir = by ? (by.key === key ? by.dir : 0) : table === "remote" && key === shownSort ? -1 : 0;
+    th.ariaSort = dir ? (dir > 0 ? "ascending" : "descending") : "none";
+    th.querySelector("span").textContent = dir ? (dir > 0 ? " ▲" : " ▼") : " ↕";
+  }
+}
+function sortByColumn(table, key) {
+  const current = document.querySelector(`th[data-sort="${table}.${key}"]`).ariaSort;
+  const first = ["name", "task", "status"].includes(key) ? 1 : -1; // A to Z, or biggest first
+  const dir = current === "none" ? first : current === "ascending" ? -1 : 1;
+  columnSort[table] = { key, dir };
+  if (table === "local") return renderLocal();
+  if ((key === "downloads" || key === "likes") && shownSort !== key) {
+    // Ask Hugging Face for the top models, not just the ones already listed.
+    $("sort").value = key;
+    return runSearch();
+  }
+  renderRemote();
+  loadExtras();
+}
+function emptyRow(text, colSpan) {
+  return el("tr", {}, el("td", { colSpan, className: "muted", textContent: text }));
+}
+function readFilters() {
+  return {
+    q: $("q").value.trim(),
+    tags: $("tags").value.split(",").map(t => t.trim()).filter(Boolean),
+    base: $("base").value.trim(),
+    baseOnly: $("baseOnly").checked,
+    favOnly: $("favOnly").checked,
+  };
+}
+function matchesLocal(m) {
+  const f = filters, lower = s => s.toLowerCase();
+  return lower(m.name).includes(lower(f.q))
+    && f.tags.every(t => m.tags.includes(t))
+    && (!f.base || m.base_models.some(b => lower(b) === lower(f.base)))
+    // Folders you added yourself have no tags, so they cannot be confirmed as base models.
+    && (!f.baseOnly || (m.tags.length > 0 && !m.base_models.length))
+    && (!f.favOnly || favorites.has(m.repo_id));
+}
+function starCell(repoId) {
+  if (!repoId) return el("td");
+  const on = favorites.has(repoId);
+  const star = el("button", { className: "star", textContent: on ? "★" : "☆",
+    title: on ? "Remove from favourites" : "Add to favourites", onclick: () => toggleFavorite(repoId) });
+  star.setAttribute("aria-label", `Favourite ${repoId}`);
+  star.setAttribute("aria-pressed", on);
+  return el("td", {}, star);
+}
+function details(m) {
+  const box = el("div");
+  if (m.base_models.length) box.append(el("div", { className: "muted" }, "Based on ",
+    ...m.base_models.map(b => el("button", { className: "tag", textContent: b, title: "Show models derived from this",
+      onclick: () => { $("base").value = b; $("baseOnly").checked = false; runSearch(); } }))));
+  // Hide tags with a prefix (license:, region:, arxiv:...) to keep rows short.
+  for (const t of m.tags.filter(t => !t.includes(":")).slice(0, 6)) {
+    box.append(el("button", { className: "tag", textContent: t, title: "Filter by this tag", onclick: () => {
+      const tags = readFilters().tags;
+      if (!tags.includes(t)) $("tags").value = [...tags, t].join(", ");
+      runSearch();
+    } }));
+  }
+  return box;
+}
+function button(label, repoId) {
+  return el("button", { textContent: label, onclick: () => openPicker(repoId) });
+}
+function runButtons(m) {
+  if (!m.can_run) return [];
+  if (run.folder === m.folder && (run.status === "starting" || run.status === "running")) {
+    return [el("a", { href: "/chat", textContent: "Open chat" }), " ", el("button", { textContent: "Stop", onclick: stopModel })];
+  }
+  return [el("button", { textContent: "Run", title: "Start this model and open the chat", onclick: () => runModel(m.folder) })];
+}
+async function runModel(folder) {
+  try {
+    await call("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder }),
+    });
+    location.href = "/chat";
+  } catch (e) { say(e.message, true); }
+}
+async function stopModel() {
+  try { await call("/api/run", { method: "DELETE" }); } catch (e) { say(e.message, true); }
+  refresh();
+}
+function resumeButton(label, m) {
+  return el("button", { textContent: label, onclick: () => startDownload(m.repo_id, m.files) });
+}
+function statusCell(m) {
+  if (m.status === "downloading") {
+    if (!m.total) return el("td", {}, "Starting…");
+    const pct = Math.min(99, Math.floor(100 * m.size / m.total));
+    return el("td", {}, el("progress", { max: 100, value: pct }), ` ${pct}% of ${gb(m.total)} GB`);
+  }
+  if (m.status === "error") return el("td", { className: "error", textContent: m.error });
+  return el("td", {}, m.status === "ready" ? "Ready" : "Incomplete");
+}
+function renderLocal() {
+  const shown = sortRows("local", localModels.filter(matchesLocal));
+  showSortArrows();
+  $("localCount").textContent = shown.length === localModels.length
+    ? `(${shown.length})` : `(${shown.length} of ${localModels.length})`;
+  $("local").replaceChildren(...(shown.length ? shown.map(m => el("tr", {},
+    starCell(m.repo_id),
+    el("td", {}, m.name, details(m)),
+    el("td", { className: "num" }, gb(m.size)),
+    el("td", {}, m.modified ? new Date(m.modified).toLocaleString() : "–"),
+    statusCell(m),
+    el("td", {}, m.status === "error" ? resumeButton("Retry", m)
+               : m.status === "incomplete" ? resumeButton("Resume", m)
+               : "", ...runButtons(m), m.status === "ready" && m.files ? button("More files", m.repo_id) : "")
+  )) : [emptyRow(localModels.length ? "No local models match the filters." : "No models yet. Download one below.", 6)]));
+}
+function link(repoId) {
+  return el("a", { href: "https://huggingface.co/" + repoId, target: "_blank", rel: "noopener", textContent: repoId });
+}
+function actionFor(repoId, status) {
+  const m = status[repoId];
+  if (m?.status === "downloading") return "Downloading…";
+  if (m?.status === "ready") return m.files ? button("More files", repoId) : "Downloaded";
+  return button("Download", repoId);
+}
+function extraCells(repoId, status) {
+  const x = extras[repoId];
+  if (!x) return [el("td", { className: "num muted" }, "…"), el("td", { className: "muted" }, "…")];
+  if (x.size == null) return [el("td", { className: "num muted", title: x.error }, "Unavailable"),
+                       el("td", { className: "muted", title: x.error }, "Unavailable")];
+  return [
+    el("td", { className: "num" }, gb(x.size)),
+    x.error ? el("td", { className: "muted", title: x.error }, "Unavailable")
+      : x.is_mlx ? el("td", {}, "This is MLX")
+      : x.mlx ? el("td", {}, link(x.mlx), el("div", {}, actionFor(x.mlx, status)))
+      : el("td", { className: "muted" }, "None"),
+  ];
+}
+// Downloads and likes have columns; show the value being sorted on for the others.
+function sortNote(m) {
+  const day = d => new Date(d).toLocaleDateString();
+  const text = shownSort === "createdAt" && m.created ? "Created " + day(m.created)
+    : shownSort === "lastModified" && m.updated ? "Updated " + day(m.updated) : "";
+  return text ? el("div", { className: "muted", textContent: text }) : "";
+}
+function renderRemote() {
+  $("remoteCount").textContent = `(${results.length}${more ? ", more available" : ""})`;
+  const status = Object.fromEntries(localModels.map(m => [m.repo_id, m]));
+  shownRemote = sortRows("remote", results);
+  showSortArrows();
+  $("remote").replaceChildren(...(shownRemote.length ? shownRemote.map(m => {
+    return el("tr", {},
+      starCell(m.repo_id),
+      el("td", {}, link(m.repo_id), sortNote(m), details(m)),
+      el("td", {}, m.task || "–"),
+      ...extraCells(m.repo_id, status),
+      el("td", { className: "num" }, m.downloads?.toLocaleString() ?? "–"),
+      el("td", { className: "num" }, m.likes?.toLocaleString() ?? "–"),
+      el("td", {}, actionFor(m.repo_id, status)));
+  }) : [emptyRow($("list").value && !filters.favOnly ? "No results. Set “Models from” to All of Hugging Face to search wider." : "No results.", 8)]));
+}
+async function refresh() {
+  const n = ++refreshNo;
+  clearTimeout(timer);
+  let delay = 10000;
+  try {
+    const [place, favs, state] = await Promise.all([call("/api/folder"), call("/api/favorites"), call("/api/run")]);
+    if (n !== refreshNo) return;
+    showFolder(place); // before the models, which fail to load if the folder is missing
+    const models = await call("/api/models");
+    if (n !== refreshNo) return;
+    run = state;
+    localModels = models;
+    favorites = new Set(favs);
+    if (localModels.some(m => m.status === "downloading")) delay = 1500;
+    renderLocal();
+    renderRemote();
+  } catch (e) {
+    if (n !== refreshNo) return;
+    say("Cannot refresh local models: " + e.message, true);
+  }
+  clearTimeout(timer);
+  timer = setTimeout(refresh, delay);
+}
+async function runSearch() {
+  const n = ++searchNo;
+  filters = readFilters();
+  renderLocal();
+  say("Searching…");
+  const params = new URLSearchParams({ q: filters.q, tags: filters.tags.join(","), base_model: filters.base, limit: $("limit").value,
+    any: $("list").value, sort: $("sort").value });
+  shownSort = $("sort").value;
+  if (filters.baseOnly) params.set("base_only", "1");
+  if (filters.favOnly) params.set("favorites", "1");
+  try {
+    const found = await call("/api/search?" + params);
+    if (n !== searchNo) return;
+    ({ results, more } = found);
+    for (const id in extras) if (extras[id].error) delete extras[id]; // try these again
+    renderRemote();
+    say("");
+    loadExtras();
+  } catch (e) {
+    if (n !== searchNo) return;
+    results = [];
+    more = false;
+    renderRemote();
+    say(e.message, true);
+  }
+}
+// Each size and MLX version costs Hugging Face requests, which are limited, so
+// only look them up for rows that are on screen.
+async function loadExtras() {
+  const everything = columnSort.remote?.key === "size"; // sorting needs every size
+  const ids = [...$("remote").rows].flatMap((row, i) => {
+    const id = shownRemote[i]?.repo_id, box = row.getBoundingClientRect();
+    return id && !extras[id] && !pending.has(id)
+      && (everything || (box.top < innerHeight + 100 && box.bottom > -100)) ? [id] : [];
+  });
+  if (!ids.length) return;
+  ids.forEach(id => pending.add(id));
+  let found;
+  try {
+    found = await call("/api/extras?repo_ids=" + encodeURIComponent(ids.join(",")));
+  } catch (e) {
+    found = Object.fromEntries(ids.map(id => [id, { error: e.message }]));
+  }
+  ids.forEach(id => pending.delete(id));
+  Object.assign(extras, found);
+  renderRemote();
+  const failed = ids.map(id => found[id]?.error).find(Boolean);
+  if (failed) say("Some sizes or MLX versions could not be loaded: " + failed, true);
+  loadExtras(); // rows may have moved while loading
+}
+async function toggleFavorite(repoId) {
+  try {
+    const path = repoId.split("/").map(encodeURIComponent).join("/");
+    favorites = new Set(await call("/api/favorites/" + path, { method: favorites.has(repoId) ? "DELETE" : "PUT" }));
+    renderLocal();
+    renderRemote();
+    if (filters.favOnly) runSearch();
+  } catch (e) { say(e.message, true); }
+}
+// A GGUF version can be split into parts that only work together, so list them as one.
+function groupFiles(files) {
+  const groups = new Map();
+  for (const f of files) {
+    const key = f.name.replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, "");
+    const g = groups.get(key) || { name: key, files: [], size: 0, onDisk: true };
+    g.files.push(f.name);
+    g.size += f.size;
+    g.onDisk &&= f.on_disk;
+    g.gguf = /\.gguf(_file)?$/i.test(key);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => b.gguf - a.gguf || b.size - a.size);
+}
+async function openPicker(repoId) {
+  say("Loading file list…");
+  let data;
+  try {
+    data = await call("/api/files?repo_id=" + encodeURIComponent(repoId));
+  } catch (e) { return say(e.message, true); }
+  say("");
+  const groups = groupFiles(data.files);
+  // With several GGUF versions you normally want just one, so preselect none of them.
+  const choose = groups.filter(g => g.gguf).length > 1;
+  for (const g of groups) {
+    g.box = el("input", { type: "checkbox", checked: g.onDisk || !(choose && g.gguf), disabled: g.onDisk, onchange: updatePicker });
+  }
+  picker = { repoId, groups, free: data.free };
+  $("pickerTitle").textContent = "Download " + repoId;
+  $("pickerHint").textContent = choose
+    ? "This repo has several GGUF versions, and you usually need only one. Smaller files use less memory but lose some quality; Q4_K_M is a common middle choice. mmproj files add image or audio input."
+    : "Untick anything you don't need.";
+  $("files").replaceChildren(...groups.map(g => el("label", {}, g.box,
+    el("span", { className: "name" }, g.name + (g.files.length > 1 ? ` (${g.files.length} parts)` : "")),
+    el("span", { className: "muted" }, g.onDisk ? "On disk" : gb(g.size) + " GB"))));
+  updatePicker();
+  if (!$("picker").open) $("picker").showModal();
+}
+function updatePicker() {
+  const chosen = picker.groups.filter(g => g.box.checked && !g.onDisk);
+  const size = chosen.reduce((sum, g) => sum + g.size, 0);
+  const tooBig = size > picker.free;
+  $("pickerTotal").textContent = `Selected: ${gb(size)} GB. Free on disk: ${gb(picker.free)} GB.` + (tooBig ? " Not enough space." : "")
+    + ` Saves in ${folder.path}.`;
+  $("pickerTotal").className = tooBig ? "error" : "";
+  $("pickerGo").disabled = !chosen.length || tooBig;
+}
+function selectAll(on) {
+  for (const g of picker.groups) if (!g.onDisk) g.box.checked = on;
+  updatePicker();
+}
+// files: names to download, or null for the whole repo.
+async function startDownload(repoId, files) {
+  try {
+    await call("/api/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_id: repoId, files }),
+    });
+    say(`Downloading ${repoId}. Progress is in the local models table.`);
+  } catch (e) { say(e.message, true); }
+  refresh();
+}
+$("search").onsubmit = e => { e.preventDefault(); runSearch(); };
+window.onscroll = window.onresize = () => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(loadExtras, 200);
+};
+function showFolder(place) {
+  folder = place;
+  $("folderPath").textContent = place.path;
+  $("folderNotice").textContent = place.notice || "";
+}
+function folderSay(text, bad = false) {
+  $("folderMessage").textContent = text;
+  $("folderMessage").className = bad ? "error" : "muted";
+}
+function folderButton(label, path, onclick) {
+  return el("button", { type: "button", className: "folder", textContent: label, title: path, onclick });
+}
+async function browse(path) {
+  const n = ++browseNo;
+  let found;
+  try {
+    found = await call("/api/folders?path=" + encodeURIComponent(path));
+  } catch (e) {
+    if (n === browseNo) folderSay(e.message, true);
+    return;
+  }
+  if (n !== browseNo) return;
+  browsing = found;
+  $("folderInput").value = browsing.path;
+  $("folderUp").disabled = !browsing.parent;
+  $("folderList").replaceChildren(...(browsing.folders.length
+    ? browsing.folders.map(f => folderButton("📁 " + f.name, f.path, () => browse(f.path)))
+    : [el("p", { className: "muted", textContent: "No folders inside this one." })]));
+  folderSay(`${gb(browsing.free)} GB free on this disk.`);
+}
+async function useFolder(path, create = false) {
+  try {
+    showFolder(await call("/api/folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, create }),
+    }));
+  } catch (e) { return folderSay(e.message, true); }
+  $("folderDialog").close();
+  say(`Models are now saved in ${folder.path}.`);
+  refresh();
+}
+$("changeFolder").onclick = async () => {
+  $("folderNew").value = "";
+  $("folderRecent").replaceChildren(...(folder.recent?.length ? [el("div", { className: "muted" }, "Recent folders"),
+    ...folder.recent.map(p => folderButton(p, p, () => useFolder(p)))] : []));
+  $("folderInput").value = folder.path || "";
+  browsing = {};
+  folderSay("Loading…");
+  $("folderDialog").showModal();
+  await browse(folder.path || "~");
+  if (!browsing.path) await browse("~"); // the current folder is missing
+};
+$("folderGo").onsubmit = e => { e.preventDefault(); browse($("folderInput").value); };
+$("folderUp").onclick = () => browse(browsing.parent);
+$("folderCreate").onsubmit = e => {
+  e.preventDefault();
+  const name = $("folderNew").value.trim();
+  if (!name || /[\/\\]/.test(name) || name.startsWith(".")) return folderSay("Type a folder name without slashes or a dot at the start.", true);
+  useFolder(browsing.path.replace(/\/$/, "") + "/" + name, true);
+};
+$("folderUse").onclick = () => useFolder($("folderInput").value);
+$("folderCancel").onclick = () => $("folderDialog").close();
+$("pickerAll").onclick = () => selectAll(true);
+$("pickerNone").onclick = () => selectAll(false);
+$("pickerCancel").onclick = () => $("picker").close();
+$("pickerGo").onclick = () => {
+  const { repoId, groups } = picker;
+  const all = groups.every(g => g.box.checked);
+  $("picker").close();
+  startDownload(repoId, all ? null : groups.filter(g => g.box.checked).flatMap(g => g.files));
+};
+for (const th of document.querySelectorAll("th[data-sort]")) {
+  const label = th.textContent;
+  th.replaceChildren(el("button", { type: "button", onclick: () => sortByColumn(...th.dataset.sort.split(".")) }, label, el("span")));
+}
+$("sort").onchange = () => { columnSort.remote = null; runSearch(); };
+$("list").onchange = $("limit").onchange = $("baseOnly").onchange = $("favOnly").onchange = runSearch;
+$("clear").onclick = () => { $("search").reset(); columnSort.remote = null; runSearch(); };
+async function start() {
+  refresh();
+  let problem;
+  try {
+    const words = await call("/api/list");
+    if (words.length) {
+      $("list").append(new Option(`My list (${words.join(", ")})`, words.join(","), true, true));
+      if (words.length > 1) $("list").append(...words.map(w => new Option("Only " + w, w)));
+    }
+  } catch (e) { problem = e.message; }
+  await runSearch();
+  if (problem) say(problem, true);
+}
+start();
+</script>
+</body>
+</html>

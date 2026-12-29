@@ -1,0 +1,2 @@
+flask>=3.1
+huggingface_hub>=2.8
